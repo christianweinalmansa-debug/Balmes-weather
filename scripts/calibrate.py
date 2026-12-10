@@ -1,0 +1,68 @@
+import os,json,urllib.request,urllib.parse,datetime as dt,statistics as st
+from zoneinfo import ZoneInfo
+from pathlib import Path
+UTC=dt.timezone.utc
+now=dt.datetime.now(UTC)
+def get(url,p):
+    with urllib.request.urlopen(url+'?'+urllib.parse.urlencode(p),timeout=25) as r: return json.load(r)
+def ec(path,**p):
+    j=get('https://api.ecowitt.net/api/v3/'+path,dict(application_key=os.environ['ECOWITT_APPLICATION_KEY'],api_key=os.environ['ECOWITT_API_KEY'],**p))
+    if int(j['code'])!=0: raise ValueError('Ecowitt rejected request')
+    return j['data']
+specs=[('ecmwf_ifs',0),('gfs_seamless',0),('icon_seamless',0),('meteofrance_arome_france_hd',1),('ukmo_global_deterministic_10km',0),('knmi_harmonie_arome_europe',1),('meteofrance_arpege_europe',1),('ecmwf_aifs025_single',0)]
+def forecast(model,lat,lon):
+    endpoint='ecmwf' if model.startswith('ecmwf') else 'forecast'
+    return get('https://api.open-meteo.com/v1/'+endpoint,dict(latitude=lat,longitude=lon,models=model,hourly='temperature_2m,wind_speed_10m,cloud_cover',forecast_days=2,timezone='GMT'))['hourly']
+def run():
+    path=Path('calibration.json')
+    state=json.loads(path.read_text()) if path.exists() else {}
+    devices=ec('device/list',page=1,limit=50)
+    devices=devices if isinstance(devices,list) else devices['list']
+    for key,name,lat,lon in [('bcn','Casa Balmes',41.40,2.15),('alp','Alp',42.37,1.89)]:
+        matches=[d for d in devices if d.get('name')==name]
+        if len(matches)!=1: raise ValueError('Station mapping failed: '+key)
+        a=state.setdefault(key,{'pending':{},'errors':{},'bias':{}})
+        pending=a['pending']; errors=a['errors']
+        obs=ec('device/real_time',mac=matches[0]['mac'],call_back='all',temp_unitid=1)['outdoor']['temperature']
+        stamp=dt.datetime.fromtimestamp(int(obs['time']),UTC)
+        hour=stamp.replace(minute=0,second=0,microsecond=0)
+        if stamp.minute>=50: hour+=dt.timedelta(hours=1)
+        k=hour.isoformat()
+        if abs((stamp-hour).total_seconds())<=600 and abs((now-stamp).total_seconds())<=1200 and k in pending and k not in errors:
+            p=pending[k]; errors[k]=[p[1],round(float(obs['value'])-p[0],2)]
+        if not a.get('issued') or now.timestamp()-a['issued']>=3*3600:
+            models=[]
+            for model,regional in specs:
+                try: h=forecast(model,lat,lon)
+                except Exception:
+                    fallback={'ecmwf_ifs':'ecmwf_ifs025','meteofrance_arome_france_hd':'meteofrance_arome_france'}.get(model)
+                    if not fallback: continue
+                    try: h=forecast(fallback,lat,lon)
+                    except Exception: continue
+                models.append((regional,{t:[h[f][i] for f in ('temperature_2m','wind_speed_10m','cloud_cover')] for i,t in enumerate(h['time'])}))
+            if len(models)>=3:
+                for t in sorted(set().union(*(m.keys() for _,m in models))):
+                    when=dt.datetime.fromisoformat(t).replace(tzinfo=UTC); lead=(when-now).total_seconds()/3600
+                    if not 6<=lead<=30: continue
+                    vals=[[],[],[]]
+                    for regional,m in models:
+                        if t not in m: continue
+                        for i,v in enumerate(m[t]):
+                            if isinstance(v,(float,int)): vals[i]+=[v]*(4 if key=='alp' and i==0 and regional else (3 if lead<24 else 1) if regional else 2)
+                    if not all(vals): continue
+                    temp,wind,cloud=map(st.median,vals)
+                    local=when.astimezone(ZoneInfo('Europe/Madrid')).hour
+                    night=local<8 or local>=22
+                    bucket='inversion' if key=='alp' and night and wind<8 and cloud<35 else 'night' if night else 'day'
+                    pending.setdefault(when.isoformat(),[round(temp,2),bucket])
+                a['issued']=now.timestamp()
+        a['pending']={k:v for k,v in pending.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(hours=3)}
+        a['errors']={k:v for k,v in errors.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=90)}
+        a['bias']={}
+        for b in ('day','night','inversion'):
+            samples=[(k,v[1]) for k,v in a['errors'].items() if v[0]==b]
+            days=len({k[:10] for k,v in samples})
+            a['bias'][b]={'days':days,'samples':len(samples),'correction':round(max(-5,min(5,st.median(v for k,v in samples)))*min(1,days/30),2) if days>=10 and len(samples)>=30 else 0}
+    path.write_text(json.dumps(state,separators=(',',':')))
+try: run()
+except Exception: raise SystemExit('Calibration failed; check station names, API access or provider availability')
