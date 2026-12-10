@@ -1,0 +1,26 @@
+name: BW calibration
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '2,17,32,47 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: bw-calibration
+  cancel-in-progress: false
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/calibrate.py
+        env:
+          ECOWITT_APPLICATION_KEY: ${{ secrets.ECOWITT_APPLICATION_KEY }}
+          ECOWITT_API_KEY: ${{ secrets.ECOWITT_API_KEY }}
+      - run: |
+          git config user.name "BW calibration"
+          git config user.email "actions@users.noreply.github.com"
+          git add calibration.json
+          git diff --cached --quiet || git commit -m "Update calibration"
+          git push
