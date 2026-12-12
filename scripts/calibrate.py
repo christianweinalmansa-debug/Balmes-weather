@@ -23,6 +23,7 @@ def run():
         if len(matches)!=1: raise ValueError('Station mapping failed: '+key)
         a=state.setdefault(key,{'pending':{},'errors':{},'bias':{}})
         pending=a['pending']; errors=a['errors']
+        individual=a.setdefault('model_pending',{}); scores=a.setdefault('model_errors',{})
         zone=ZoneInfo('Europe/Madrid')
         start=(now-dt.timedelta(days=3)).astimezone(zone).strftime('%Y-%m-%d %H:%M:%S')
         end=now.astimezone(zone).strftime('%Y-%m-%d %H:%M:%S')
@@ -42,6 +43,8 @@ def run():
             k=hour.isoformat()
             if k in pending and k not in errors:
                 p=pending[k]; errors[k]=[p[1],round(val-p[0],2)]
+            for model,pred in individual.get(k,{}).items():
+                scores.setdefault(model,{}).setdefault(k,[pred[1],round(val-pred[0],2)])
         a['last_verification']=now.isoformat()
         a['observations_available']=len(samples)
         if not a.get('issued') or now.timestamp()-a['issued']>=3*3600:
@@ -53,13 +56,13 @@ def run():
                     if not fallback: continue
                     try: h=forecast(fallback,lat,lon)
                     except Exception: continue
-                models.append((regional,{t:[h[f][i] for f in ('temperature_2m','wind_speed_10m','cloud_cover')] for i,t in enumerate(h['time'])}))
+                models.append((model,regional,{t:[h[f][i] for f in ('temperature_2m','wind_speed_10m','cloud_cover')] for i,t in enumerate(h['time'])}))
             if len(models)>=3:
-                for t in sorted(set().union(*(m.keys() for _,m in models))):
+                for t in sorted(set().union(*(m.keys() for _,_,m in models))):
                     when=dt.datetime.fromisoformat(t).replace(tzinfo=UTC); lead=(when-now).total_seconds()/3600
                     if not 6<=lead<=30: continue
                     vals=[[],[],[]]
-                    for regional,m in models:
+                    for model,regional,m in models:
                         if t not in m: continue
                         for i,v in enumerate(m[t]):
                             if isinstance(v,(float,int)): vals[i]+=[v]*(4 if key=='alp' and i==0 and regional else (3 if lead<24 else 1) if regional else 2)
@@ -69,9 +72,21 @@ def run():
                     night=local<8 or local>=22
                     bucket='inversion' if key=='alp' and night and wind<8 and cloud<35 else 'night' if night else 'day'
                     pending.setdefault(when.isoformat(),[round(temp,2),bucket])
+                    for model,regional,m in models:
+                        if t in m and isinstance(m[t][0],(int,float)):
+                            individual.setdefault(when.isoformat(),{}).setdefault(model,[m[t][0],bucket])
                 a['issued']=now.timestamp()
         a['pending']={k:v for k,v in pending.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=3)}
         a['errors']={k:v for k,v in errors.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=90)}
+        a['model_pending']={k:v for k,v in individual.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=3)}
+        a['model_errors']={m:{k:v for k,v in e.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=90)} for m,e in scores.items()}
+        a['model_skill']={}
+        for model,e in a['model_errors'].items():
+            a['model_skill'][model]={}
+            for b in ('day','night','inversion'):
+                rows=[(k,v[1]) for k,v in e.items() if v[0]==b]
+                if rows:
+                    a['model_skill'][model][b]={'samples':len(rows),'days':len({k[:10] for k,v in rows}),'mae':round(st.mean(abs(v) for k,v in rows),2),'bias':round(st.mean(v for k,v in rows),2)}
         a['bias']={}
         for b in ('day','night','inversion'):
             samples=[(k,v[1]) for k,v in a['errors'].items() if v[0]==b]
