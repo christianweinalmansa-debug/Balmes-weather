@@ -23,13 +23,27 @@ def run():
         if len(matches)!=1: raise ValueError('Station mapping failed: '+key)
         a=state.setdefault(key,{'pending':{},'errors':{},'bias':{}})
         pending=a['pending']; errors=a['errors']
-        obs=ec('device/real_time',mac=matches[0]['mac'],call_back='all',temp_unitid=1)['outdoor']['temperature']
-        stamp=dt.datetime.fromtimestamp(int(obs['time']),UTC)
-        hour=stamp.replace(minute=0,second=0,microsecond=0)
-        if stamp.minute>=50: hour+=dt.timedelta(hours=1)
-        k=hour.isoformat()
-        if abs((stamp-hour).total_seconds())<=600 and abs((now-stamp).total_seconds())<=1200 and k in pending and k not in errors:
-            p=pending[k]; errors[k]=[p[1],round(float(obs['value'])-p[0],2)]
+        zone=ZoneInfo('Europe/Madrid')
+        start=(now-dt.timedelta(days=3)).astimezone(zone).strftime('%Y-%m-%d %H:%M:%S')
+        end=now.astimezone(zone).strftime('%Y-%m-%d %H:%M:%S')
+        hist=ec('device/history',mac=matches[0]['mac'],start_date=start,end_date=end,cycle_type='5min',call_back='outdoor',temp_unitid=1)
+        samples={}
+        for stamp,value in hist['outdoor']['temperature']['list'].items():
+            try:
+                when=dt.datetime.fromtimestamp(int(stamp),UTC)
+                val=float(value)
+                if not -60<val<60: continue
+                hour=when.replace(minute=0,second=0,microsecond=0)
+                if when.minute>=30: hour+=dt.timedelta(hours=1)
+                distance=abs((when-hour).total_seconds())
+                if distance<=600 and hour<=now and (hour not in samples or distance<samples[hour][0]): samples[hour]=(distance,val)
+            except (ValueError,TypeError,OverflowError): continue
+        for hour,(_,val) in samples.items():
+            k=hour.isoformat()
+            if k in pending and k not in errors:
+                p=pending[k]; errors[k]=[p[1],round(val-p[0],2)]
+        a['last_verification']=now.isoformat()
+        a['observations_available']=len(samples)
         if not a.get('issued') or now.timestamp()-a['issued']>=3*3600:
             models=[]
             for model,regional in specs:
@@ -56,7 +70,7 @@ def run():
                     bucket='inversion' if key=='alp' and night and wind<8 and cloud<35 else 'night' if night else 'day'
                     pending.setdefault(when.isoformat(),[round(temp,2),bucket])
                 a['issued']=now.timestamp()
-        a['pending']={k:v for k,v in pending.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(hours=3)}
+        a['pending']={k:v for k,v in pending.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=3)}
         a['errors']={k:v for k,v in errors.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=90)}
         a['bias']={}
         for b in ('day','night','inversion'):
@@ -65,4 +79,4 @@ def run():
             a['bias'][b]={'days':days,'samples':len(samples),'correction':round(max(-5,min(5,st.median(v for k,v in samples)))*min(1,days/30),2) if days>=10 and len(samples)>=30 else 0}
     path.write_text(json.dumps(state,separators=(',',':')))
 try: run()
-except Exception: raise SystemExit('Calibration failed; check station names, API access or provider availability')
+except Exception as exc: raise SystemExit('Calibration failed: '+type(exc).__name__+'; check station mapping, history response or provider availability')
