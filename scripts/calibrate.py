@@ -9,7 +9,7 @@ def ec(path,**p):
     j=get('https://api.ecowitt.net/api/v3/'+path,dict(application_key=os.environ['ECOWITT_APPLICATION_KEY'],api_key=os.environ['ECOWITT_API_KEY'],**p))
     if int(j['code'])!=0: raise ValueError('Ecowitt rejected request')
     return j['data']
-specs=[('ecmwf_ifs',0),('gfs_seamless',0),('icon_seamless',0),('meteofrance_arome_france_hd',1),('ukmo_global_deterministic_10km',0),('knmi_harmonie_arome_europe',1),('meteofrance_arpege_europe',1),('ecmwf_aifs025_single',0)]
+specs=[('ecmwf_ifs',0),('gfs_seamless',0),('icon_seamless',0),('meteofrance_arome_france_hd',1),('ukmo_global_deterministic_10km',0),('dmi_harmonie_arome_europe',1),('meteofrance_arpege_europe',1),('ecmwf_aifs025_single',0)]
 def forecast(model,lat,lon):
     endpoint='ecmwf' if model.startswith('ecmwf') else 'forecast'
     return get('https://api.open-meteo.com/v1/'+endpoint,dict(latitude=lat,longitude=lon,models=model,hourly='temperature_2m,wind_speed_10m,cloud_cover',forecast_days=2,timezone='GMT'))['hourly']
@@ -47,16 +47,24 @@ def run():
                 scores.setdefault(model,{}).setdefault(k,[pred[1],round(val-pred[0],2)])
         a['last_verification']=now.isoformat()
         a['observations_available']=len(samples)
-        if not a.get('issued') or now.timestamp()-a['issued']>=3*3600:
+        if not a.get('model_issued') or now.timestamp()-a['model_issued']>=3*3600:
             models=[]
+            diagnostics={}
             for model,regional in specs:
-                try: h=forecast(model,lat,lon)
+                try:
+                    h=forecast(model,lat,lon)
+                    if sum(isinstance(v,(int,float)) for v in h.get('temperature_2m',[]))<24: raise ValueError('Insufficient coverage')
                 except Exception:
-                    fallback={'ecmwf_ifs':'ecmwf_ifs025','meteofrance_arome_france_hd':'meteofrance_arome_france'}.get(model)
-                    if not fallback: continue
+                    fallback={'dmi_harmonie_arome_europe':'knmi_harmonie_arome_europe','ecmwf_ifs':'ecmwf_ifs025','meteofrance_arome_france_hd':'meteofrance_arome_france'}.get(model)
+                    if not fallback:
+                        diagnostics[model]='unavailable'; continue
                     try: h=forecast(fallback,lat,lon)
-                    except Exception: continue
+                    except Exception:
+                        diagnostics[model]='unavailable'; continue
+                    model=fallback
+                diagnostics[model]='received'
                 models.append((model,regional,{t:[h[f][i] for f in ('temperature_2m','wind_speed_10m','cloud_cover')] for i,t in enumerate(h['time'])}))
+            a['model_sources']=diagnostics
             if len(models)>=3:
                 for t in sorted(set().union(*(m.keys() for _,_,m in models))):
                     when=dt.datetime.fromisoformat(t).replace(tzinfo=UTC); lead=(when-now).total_seconds()/3600
@@ -75,7 +83,9 @@ def run():
                     for model,regional,m in models:
                         if t in m and isinstance(m[t][0],(int,float)):
                             individual.setdefault(when.isoformat(),{}).setdefault(model,[m[t][0],bucket])
-                a['issued']=now.timestamp()
+                if individual:
+                    a['model_issued']=now.timestamp()
+                    a['issued']=now.timestamp()
         a['pending']={k:v for k,v in pending.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=3)}
         a['errors']={k:v for k,v in errors.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=90)}
         a['model_pending']={k:v for k,v in individual.items() if dt.datetime.fromisoformat(k)>now-dt.timedelta(days=3)}
