@@ -1,6 +1,10 @@
 name: BW calibration
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/calibrate.py'
+      - '.github/workflows/calibration.yml'
   schedule:
     - cron: '2,17,32,47 * * * *'
 permissions:
