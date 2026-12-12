@@ -27,4 +27,5 @@ jobs:
           git config user.email "actions@users.noreply.github.com"
           git add calibration.json
           git diff --cached --quiet || git commit -m "Update calibration"
+          git pull --rebase origin main
           git push
