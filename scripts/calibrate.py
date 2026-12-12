@@ -13,9 +13,28 @@ specs=[('ecmwf_ifs',0),('gfs_seamless',0),('icon_seamless',0),('meteofrance_arom
 def forecast(model,lat,lon):
     endpoint='ecmwf' if model.startswith('ecmwf') else 'forecast'
     return get('https://api.open-meteo.com/v1/'+endpoint,dict(latitude=lat,longitude=lon,models=model,hourly='temperature_2m,wind_speed_10m,cloud_cover',forecast_days=2,timezone='GMT'))['hourly']
+def observed_sky():
+    reports={}
+    try:
+        data=get('https://aviationweather.gov/api/data/metar',dict(ids='LEBL,LESU',format='json',hours=2))
+        for m in data:
+            station=m.get('icaoId')
+            stamp=m.get('obsTime')
+            if not isinstance(stamp,(int,float)) or not 0<=now.timestamp()-stamp<=5400: continue
+            raw=m.get('rawOb','')
+            covers=[c.get('cover') for c in m.get('clouds',[]) if isinstance(c,dict)]
+            rank={'SKC':0,'CLR':0,'NSC':0,'NCD':0,'FEW':20,'SCT':45,'BKN':75,'OVC':100,'VV':100}
+            values=[rank[c] for c in covers if c in rank]
+            if 'CAVOK' in raw.split(): values.append(0)
+            if not values: continue
+            if station not in reports or stamp>reports[station]['timestamp']:
+                reports[station]={'station':station,'timestamp':stamp,'cloud':max(values),'raw':raw}
+    except Exception: pass
+    return reports
 def run():
     path=Path('calibration.json')
     state=json.loads(path.read_text()) if path.exists() else {}
+    state['observed_sky']=observed_sky()
     devices=ec('device/list',page=1,limit=50)
     devices=devices if isinstance(devices,list) else devices['list']
     for key,name,lat,lon in [('bcn','Casa Balmes',41.40,2.15),('alp','Alp',42.37,1.89)]:
