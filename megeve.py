@@ -10,6 +10,7 @@ zone = ZoneInfo("Europe/Paris")
 now = datetime.now(zone)
 path = Path("megeve.json")
 data = json.loads(path.read_text()) if path.exists() else {}
+data.pop("74083002",None)
 months = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
 def clean(el):
     return " ".join(el.get_text(" ", strip=True).split()).replace("−","-")
@@ -35,7 +36,7 @@ def save(name,dt,t):
 def station(code,slug):
     soup = read(f"https://www.meteociel.fr/temps-reel/obs_villes.php?code2={code}")
     page = clean(soup)
-    place, height = ("Combloux","1183") if code=="74083002" else ("Meg[eè]ve","1080")
+    place, height = ("Meg[eè]ve","1080")
     match = re.search(rf"{place}\s*\(74\)\s*\(\s*{height}\s*m\s*\)",page,re.I)
     if not match:
         print(code,clean(soup.title) if soup.title else "No title")
@@ -66,7 +67,7 @@ def bulletin():
         dt = datetime.strptime(m[1]+" "+m[2],"%d/%m/%Y %H:%M").replace(tzinfo=zone)
         save("tourisme",dt,temperature(section.split("Température",1)[1][:20]))
 
-for name,fn in [("Combloux",lambda:station("74083002","combloux")),("Megève",lambda:station("74173001","megeve")),("Tourisme",bulletin)]:
+for name,fn in [("Megève",lambda:station("74173001","megeve")),("Tourisme",bulletin)]:
     try: fn()
     except Exception as e: print("::warning::",name,str(e))
 if data: path.write_text(json.dumps(data,sort_keys=True)+"\n")
