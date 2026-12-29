@@ -14,8 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: python -m pip install --quiet beautifulsoup4
+      - name: Check public delivery of previous readings
+        run: |
+          if [ -f megeve.json ]; then
+            curl -fsSL --max-time 12 'https://raw.githubusercontent.com/christianweinalmansa-debug/Balmes-weather/main/megeve.json' | python -m json.tool || echo '::warning::Public readings unavailable'
+          fi
       - run: python megeve.py
       - name: Save updated readings
         run: |
