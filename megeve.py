@@ -33,24 +33,29 @@ def save(name,dt,t):
         return True
 
 def station(code,slug):
-    soup = read(f"https://www.infoclimat.fr/observations-meteo/temps-reel/{slug}/MF{code}.html")
+    soup = read(f"https://www.meteociel.fr/temps-reel/obs_villes.php?code2={code}")
     page = clean(soup)
-    if "MF"+code not in page:
+    place, height = ("Combloux","1183") if code=="74083002" else ("Meg[eè]ve","1080")
+    match = re.search(rf"{place}\s*\(74\)\s*\(\s*{height}\s*m\s*\)",page,re.I)
+    if not match:
+        print(code,clean(soup.title) if soup.title else "No title")
         raise ValueError("Missing station identity")
-    pos = page.find("Relevés du")
-    print(code, page[pos:pos+115])
+    header=page[match.end():match.end()+140]
+    print(code,header)
     for tr in soup.select("tr"):
-        cells = [clean(c) for c in tr.find_all("td",recursive=False)]
-        if len(cells)<2: continue
-        hour = re.match(r"^(\d{1,2})\s*h(?:00)?\b",cells[0])
+        cols=tr.find_all("td",recursive=False)
+        if len(cols)<3 or cols[0].find("table"): continue
+        cells=[clean(c) for c in cols[:6]]
+        hour = re.fullmatch(r"(\d{1,2})\s*[h:]\s*(?:00)?",cells[0])
         if not hour: continue
-        print(code,cells[:4],str(tr)[:220])
+        print(code,cells)
         for day in [now,now-timedelta(days=1)]:
-            if not re.search(rf"Relevés du\s+\w+\s+0?{day.day}(?:er)?\s+{months[day.month-1]}\s+{day.year}",page,re.I): continue
-            dt = day.replace(hour=int(hour[1]),minute=0,second=0,microsecond=0)
+            if not re.search(rf"\b0?{day.day}(?:er)?\s+{months[day.month-1]}\s+{day.year}",header,re.I): continue
+            dt=day.replace(hour=int(hour[1]),minute=0,second=0,microsecond=0)
             if save(code,dt,temperature(" ".join(cells[1:3]))): return
         break
-    print(code,"No current observation",page[pos+420:pos+690])
+    pos=page.rfind("Humidex")
+    print(code,"No current observation",page[pos:pos+330])
 
 def bulletin():
     page = clean(read("https://www.megeve-tourisme.fr/informations-pratiques/infos-live/"))
